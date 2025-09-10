@@ -1,11 +1,17 @@
 use std::collections::HashMap;
 
+use axum::body::Body;
+use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, Query, Request};
-use axum::{body, serve, Router};
+use axum::response::Response;
+use axum::{body, response, serve, Json, Router};
 use axum::routing::{get, post};
+use axum_test::util::new_random_tokio_tcp_listener;
 use axum_test::TestServer;
-use http::{header, method, request, HeaderMap, Method, Uri};
-use tokio::net::TcpListener; 
+use http::{header, method, request, HeaderMap, HeaderValue, Method, StatusCode, Uri};
+use serde::{Deserialize, Serialize};
+use tokio::net::TcpListener;
+use tokio::sync::broadcast::error; 
 
 #[tokio::main]
 async fn main() {
@@ -146,4 +152,152 @@ async fn test_body_string() {
     let response = server.post("/post").text("This is body").await;
     response.assert_status_ok();
     response.assert_text("Body This is body");
+}
+
+#[derive(Serialize, Deserialize, Debug)]
+struct LoginRequest {
+    username: String, 
+    password: String
+}
+
+#[tokio::test]
+async fn test_json() {
+    async fn hello_world(Json(request): Json<LoginRequest>) -> String {
+        format!("Hello {}",request.username)
+    }
+
+    let app = Router::new()
+        .route("/post", post(hello_world));
+
+    let request = LoginRequest {
+        username: "Singgih".to_string(),
+        password: "<PASSWORD>".to_string()
+    };
+
+    let server = TestServer::new(app).unwrap();
+    let response = server.post("/post").json(&request).await;
+    response.assert_status_ok();
+    response.assert_text("Hello Singgih");
+}
+
+#[tokio::test]
+async fn test_json_error() {
+    async fn hello_world(payload: Result<Json<LoginRequest>, JsonRejection>) -> String {
+        match payload {
+            Ok(request) => {
+                format!("Hello {}", request.username)
+            }
+            Err(error) => {
+                format!("Error {:?}", error)
+            }
+        }
+    }
+
+    let app = Router::new()
+        .route("/post", post(hello_world));
+
+    let request = LoginRequest {
+        username: "Singgih".to_string(),
+        password: "<PASSWORD>".to_string()
+    };
+
+    let server = TestServer::new(app).unwrap();
+    let response = server.post("/post").json(&request).await;
+    response.assert_status_ok();
+    response.assert_text("Hello Singgih");
+
+    let response = server.post("/post").text("not valid").await;
+    response.assert_status_ok();
+    response.assert_text("Error MissingJsonContentType(MissingJsonContentType)");
+}
+
+#[tokio::test]
+async fn test_response() {
+    async fn hello_world(request: Request) -> Response {
+        Response::builder()
+            .status(StatusCode::OK)
+            .header("X-Owner", "Singgih")
+            .body(Body::from(format!("Hello {}", request.method())))
+            .unwrap()
+    }
+
+    let app = Router::new()
+        .route("/get", get(hello_world));
+
+    let server = TestServer::new(app).unwrap();
+    let response = server.get("/get").await;
+    response.assert_status_ok();
+    response.assert_text("Hello GET");
+    response.assert_header("X-Owner", "Singgih");
+}
+
+#[derive(Serialize, Deserialize, Debug)]
+struct LoginResponse{
+    token: String,
+}
+
+#[tokio::test]
+async fn test_response_json() {
+    async fn hello_world() -> Json<LoginResponse> {
+        Json(LoginResponse{
+            token: "token".to_string()
+        })
+    }
+
+    let app = Router::new()
+        .route("/get", get(hello_world));
+
+    let server = TestServer::new(app).unwrap();
+    let response = server.get("/get").await;
+    response.assert_status_ok();
+    response.assert_text("{\"token\":\"token\"}");
+}
+
+#[tokio::test]
+async fn test_response_tuple() {
+    async fn route() -> (Response<()>, Json<LoginResponse>) {
+        (
+            Response::builder()
+                .status(StatusCode::OK)
+                .header("X-Owner", "Singgih")
+                .body(()).unwrap(),
+            Json(LoginResponse {
+                token: "TOKEN".to_string()
+            })
+        )
+    }
+
+    let app = Router::new()
+        .route("/get", get(route));
+
+    let server = TestServer::new(app).unwrap();
+    let response = server.get("/get").await;
+    response.assert_status_ok();
+    response.assert_text_contains("TOKEN");
+    response.assert_header("X-Owner", "Singgih");
+}
+
+#[tokio::test]
+async fn test_response_tuple3() {
+    async fn hello_world() -> (StatusCode, HeaderMap, Json<LoginResponse>) {
+        let mut header = HeaderMap::new();
+        header.insert("X-Owner", HeaderValue::from_str("Singgih").unwrap());
+
+        (
+            StatusCode::OK,
+            header,
+            Json(LoginResponse {
+                token: "token".to_string(),
+            })
+        )
+    }
+
+    let app = Router::new()
+        .route("/get", get(hello_world));
+
+    let server = TestServer::new(app).unwrap();
+    let response = server.get("/get").await;
+    response.assert_status_ok();
+    response.assert_text("{\"token\":\"token\"}");
+    response.assert_header("X-Owner", "Singgih");
 }
